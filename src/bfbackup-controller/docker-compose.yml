@@ -1,0 +1,235 @@
+# ============================================================
+# BFBackup 1.16 controller for TOS 7 (#1058)
+# - Upstream: https://github.com/delsol-ger/bfbackup
+#   (GPL-3.0, see upstream-LICENSE.txt; GitHub API agrees,
+#   LICENSE text itself settles it). NOTE: the pool record
+#   wrote the repo owner as "delsolger" — that is the Docker
+#   Hub namespace. The GitHub org is "delsol-ger" (with a
+#   hyphen); delsolger/bfbackup on GitHub is 404. The Hub
+#   full_description itself links delsol-ger/bfbackup.
+#   Image definition is the upstream repo itself (same
+#   Dockerfile, alpine:3.22 + tini).
+# - Image: delsolger/bfbackup:1.16 on Docker Hub.
+#   Measured via the Hub API on 2026-12-21: amd64
+#   10,344,668 B
+#   sha256:96999c45a35f8f41f1dcb8787781f664d8fcc7ef3ce274965d629719354ff067,
+#   arm64 10,279,653 B
+#   sha256:3fb9eedfeea32cd2aa51ca36f16afe9f44a45f542cc7fd98ce000eeedfed5c79;
+#   manifest index sha256:609b8a2b466cb632ca9abad3a66c939346bbbb3344d7792c1598a75cd717ea02.
+#   The version tag 1.16 is pinned; latest is prohibited.
+#   NOTE: Hub tags 1.16 and 1.16.1 share the SAME index
+#   digest (verified 2026-12-21), and the version constant
+#   in cmd/bfbackup/main.go is 1.16.1. 1.16 is an alias tag
+#   for the current 1.16.1 build, not an older build.
+#   Recheck before submitting: if v1.16.2+ appears on
+#   GitHub, revisit the tag.
+# - License: GPL-3.0 (LICENSE file, 35,149 B,
+#   sha256 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986).
+# - Single container, one published port: Web UI on 7700
+#   inside, 19673 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS on the web UI. The controller also
+#   binds 7701 inside the container for peer connections
+#   (net.Listen in main.go), but this package does NOT
+#   publish 7701, so remote peers cannot connect: only
+#   local-folder jobs work (source and target folders
+#   under /mnt/backup in the app data). See the research
+#   file section 8 for the trade-off and the option to
+#   publish a second host port for 7701.
+# - Data: /config holds the database, settings, hooks/
+#   and db-backups/ (BFB_DATA). BFB_ROOTS lists the only
+#   folders BFBackup may touch: two appdata mounts,
+#   /mnt/backup/source (files to back up) and
+#   /mnt/backup/destination (local backup target). A backup
+#   from source to destination on the same NAS volume does
+#   NOT protect against failure of that volume — the .lang
+#   and Remarks say so. No other write locations exist in
+#   the upstream code (the static UI is embedded in the
+#   binary; hooks run from /config/hooks only when the
+#   admin adds them).
+# - Non-root: user 1000:1000. The image has no USER
+#   (root by default) and no entrypoint script — the
+#   entrypoint is ["/sbin/tini", "--", "bfbackup"] and the
+#   binary never calls setuid/chown-to-other-uid itself;
+#   BFB_UID/BFB_GID only set the ownership of files it
+#   creates (fsx chown to the given uid/gid, which is
+#   itself when run as 1000:1000). So user 1000:1000 plus
+#   BFB_UID=1000 BFB_GID=1000 is enough; no exemption is
+#   needed (verified from cmd/bfbackup/main.go,
+#   internal/config/config.go and internal/fsx/fsx.go).
+#   This package only wraps the stock entrypoint with a
+#   D18 probe: if /config is not writable (review lab
+#   creates appdata root-owned), or a roots dir is not
+#   writable, the app runs from a live dir under /tmp
+#   with BFB_DATA / BFB_ROOTS redirected there, because
+#   the app resolves all data paths from env vars (no cwd
+#   dependence, no symlinks needed). Without the
+#   redirect, the controller would fail to create its
+#   database under a root-owned /config. See
+#   research/terramaster-apps-1058.md section 4.
+# - Secrets (F10): no literal secret is baked into this
+#   file. On first boot the wrapper generates a random
+#   24-character admin password (from /dev/urandom) and
+#   writes it once to /config/.bfb-admin-password
+#   (mode 600, never logged), then exports it as
+#   BFB_ADMIN_PASSWORD so the binary sets it as the
+#   admin password (InitPassword in internal/web/
+#   server.go: only when no password hash is stored yet,
+#   and only when the env var is non-empty). On restart
+#   the same file is read back, so the password survives
+#   restarts and InitPassword becomes a no-op. The user
+#   signs in and changes it under Settings. There is no
+#   fixed or default password. Without the wrapper the
+#   first user would set the password through the web
+#   setup page instead.
+# - External connections (C8, see research section 6):
+#   no telemetry, no update checks (subagent source
+#   review 2026-12-21). The server only contacts outside
+#   services the user configures (SMTP / Pushover
+#   notifications). Peer connections use TLS 1.3 between
+#   the controller and its peers; this package publishes
+#   no peer port, so no peer traffic leaves the NAS.
+#   USB-drive backups are NOT available in this package:
+#   no /dev or host mounts are attached, so no USB drive
+#   is ever detected (the feature degrades to absent).
+# - Healthcheck: the image ships none, so the compose
+#   probes GET /api/auth/state with busybox wget (a real
+#   HTTP probe of the running app, not a --version probe).
+#   /api/auth/state is a public route (no auth) that
+#   answers 200 on a fresh install. Verified in the
+#   bootcheck (Phase D).
+# - Young project at version 1.16.x (repo created
+#   2026-11-07, first public release 1.16.0 on 2026-11-07).
+#   Disclosed in the .lang text and Remarks.
+# - Prior art (see research section 8): another developer
+#   (Lu Yifei) published a TOS package for the same
+#   software, LuYifei-TOS-Apps/tos-bfbackup (BFBackup
+#   1.16.1, ports 19540/19541, app id "bfbackup"). Before
+#   submitting, check the App Center and Community Place
+#   for a BFBackup listing — if it is already listed, do
+#   not submit. The App Center check needs a browser and
+#   is NOT done in this prep run.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays writable for the live-dir fallback even if
+#   a TOS /tmp volume were root-owned in the review lab.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: delsolger/bfbackup:1.16
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["controller"]
+    environment:
+      - TZ=UTC
+      - BFB_ROLE=controller
+      - BFB_DATA=/config
+      - BFB_ROOTS=/mnt/backup/source,/mnt/backup/destination
+      - BFB_UID=1000
+      - BFB_GID=1000
+      - BFB_HTTP_ADDR=:7700
+      - BFB_PEER_ADDR=:7701
+      - BFB_TRANSPORT=auto
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+      - /Volume1/DockerAppData/__APP_ID__/roots/source:/mnt/backup/source
+      - /Volume1/DockerAppData/__APP_ID__/roots/destination:/mnt/backup/destination
+    ports:
+      - "19673:7700"
+    # Minimal entrypoint wrapper (D18 probe + first-boot admin
+    # password generation + live-dir fallback, then call the
+    # STOCK entrypoint). The stock entrypoint is tini reaping
+    # the bfbackup binary; the binary itself does no privilege
+    # work (no setuid, no chown to another uid), so as uid 1000
+    # this wrapper only decides WHERE the data lives and WHAT
+    # the first admin password is. The app resolves every data
+    # path from env vars, so redirecting BFB_DATA / BFB_ROOTS
+    # is enough (no symlinks, no cwd dependence).
+    # In this block, $$ is a literal dollar (TOS interpolation).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        #!/bin/sh
+        # BFBackup 1.16 inline entrypoint (D18 probe + admin
+        # password generation + live-dir fallback).
+        set -eu
+        USE_LIVE=0
+        # Probe: the review lab creates appdata root-owned
+        # (D18 pattern), so fall back to a live dir under /tmp
+        # when /config is not writable. A roots dir that is
+        # not writable is redirected the same way, so the
+        # controller still starts (local jobs then run inside
+        # the live dir; see the .lang text).
+        if touch /config/.wprobe 2>/dev/null; then
+          rm -f /config/.wprobe
+        else
+          USE_LIVE=1
+        fi
+        if [ "$$USE_LIVE" = "0" ]; then
+          for root in /mnt/backup/source /mnt/backup/destination; do
+            if ! touch "$$root/.wprobe" 2>/dev/null; then
+              USE_LIVE=1
+              break
+            fi
+            rm -f "$$root/.wprobe"
+          done
+        fi
+        if [ "$$USE_LIVE" = "1" ]; then
+          LIVE=/tmp/bfbackup-live
+          mkdir -p "$$LIVE/config" "$$LIVE/roots/source" "$$LIVE/roots/destination"
+          # Take in readable existing data first, so an upgrade
+          # keeps its database, settings and credentials. cp -r
+          # (not -a) so ownership is not preserved: as uid 1000,
+          # cp -a would fail trying to chown to root. Re-add
+          # write permission right after (HabitTrove trap: a 555
+          # source would make the live dir read-only).
+          for entry in /config/* /config/.[!.]*; do
+            [ -e "$$entry" ] || continue
+            base="$$(basename "$$entry")"
+            [ -e "$$LIVE/config/$$base" ] && continue
+            [ -r "$$entry" ] || continue
+            cp -r "$$entry" "$$LIVE/config/" 2>/dev/null || true
+          done
+          chmod -R u+w "$$LIVE"
+          # Redirect every data path the binary reads from env.
+          export BFB_DATA="$$LIVE/config"
+          export BFB_ROOTS="$$LIVE/roots/source,$$LIVE/roots/destination"
+        fi
+        # First-boot admin password: generated once, stored
+        # mode 600, never logged. On restart the same file is
+        # read back, so the password survives and InitPassword
+        # (which only sets a password when none is stored) is
+        # a no-op. The password file lives next to the database
+        # (in /config, or in the live dir when falling back).
+        PWFILE="$$BFB_DATA/.bfb-admin-password"
+        if [ -f "$$PWFILE" ]; then
+          BFB_ADMIN_PASSWORD="$$(cat "$$PWFILE")"
+          export BFB_ADMIN_PASSWORD
+        else
+          BFB_ADMIN_PASSWORD="$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)"
+          export BFB_ADMIN_PASSWORD
+          printf '%s' "$$BFB_ADMIN_PASSWORD" > "$$PWFILE"
+          chmod 600 "$$PWFILE"
+        fi
+        # Stock entrypoint: tini reaps the bfbackup binary.
+        # "$@" is ["controller"] from the compose command.
+        exec /sbin/tini -- bfbackup "$$@"
+    # Healthcheck: GET /api/auth/state with busybox wget (the
+    # image is alpine; there is no bash and no /dev/tcp in
+    # busybox sh). /api/auth/state is a public route that
+    # answers 200 without auth. This is a real probe of the
+    # running app, not a --version probe. Verified in the
+    # bootcheck (Phase D).
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7700/api/auth/state"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19673
+    protocol: http
